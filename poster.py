@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 WEBHOOK_URL = os.environ["DISCORD_WEBHOOK_URL"]
 POSTED_FILE = "posted_links.json"
 FUSO_BR = ZoneInfo("America/Sao_Paulo")
+MAX_POR_FEED = 3    # notícias mais recentes verificadas por fonte a cada execução
+MAX_LINKS = 1000    # tamanho máximo do histórico em posted_links.json
 
 RSS_FEEDS = {
     "InfoMoney": "https://www.infomoney.com.br/feed/",
@@ -98,12 +100,16 @@ def enviar(payload) -> requests.Response:
         time.sleep(min(espera, 30))
     return r
 
-# Carrega links já postados (persiste entre execuções via git)
+# Carrega links já postados (persiste entre execuções via git).
+# Lista em ordem de postagem (mais antigos primeiro) para o arquivo não ser
+# reescrito inteiro a cada execução e para podermos descartar os mais antigos.
 if os.path.exists(POSTED_FILE):
     with open(POSTED_FILE, "r") as f:
-        postados = set(json.load(f))
+        postados_lista = list(dict.fromkeys(json.load(f)))
 else:
-    postados = set()
+    postados_lista = []
+postados = set(postados_lista)
+links_nos_feeds = set()  # tudo que os feeds mostram agora (nunca é descartado)
 
 novos_count = 0
 erros_envio = 0
@@ -117,7 +123,9 @@ for nome, url in RSS_FEEDS.items():
         feeds_vazios.append(nome)
         continue
 
-    for entry in feed.entries[:3]:
+    links_nos_feeds.update(e.get("link", "") for e in feed.entries)
+
+    for entry in feed.entries[:MAX_POR_FEED]:
         link = entry.get("link", "")
         if not link or link in postados:
             continue
@@ -152,6 +160,7 @@ for nome, url in RSS_FEEDS.items():
         if status_code in (200, 204):
             print(f"✅ [{nome}] {titulo[:60]}")
             postados.add(link)
+            postados_lista.append(link)
             novos_count += 1
         else:
             print(f"❌ [{nome}] erro {status_code}: {titulo[:60]}")
@@ -162,9 +171,17 @@ if novos_count == 0:
 else:
     print(f"\n✅ {novos_count} notícias postadas.")
 
-# Salva links atualizados para o próximo commit
+# Mantém só os MAX_LINKS mais recentes, preservando qualquer link que ainda
+# apareça nos feeds (assim nada já postado volta a ser postado).
+if len(postados_lista) > MAX_LINKS:
+    excesso = len(postados_lista) - MAX_LINKS
+    antigos, recentes = postados_lista[:excesso], postados_lista[excesso:]
+    postados_lista = [l for l in antigos if l in links_nos_feeds] + recentes
+
+# Salva links atualizados para o próximo commit (ordem estável)
 with open(POSTED_FILE, "w") as f:
-    json.dump(list(postados), f, indent=2)
+    json.dump(postados_lista, f, indent=2, ensure_ascii=False)
+    f.write("\n")
 
 if feeds_vazios:
     print(f"⚠️ Feeds sem notícias nesta execução: {', '.join(feeds_vazios)}")
