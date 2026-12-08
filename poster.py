@@ -3,28 +3,31 @@ import requests
 import json
 import os
 import re
+import sys
+import time
 import html
 from html.parser import HTMLParser
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 WEBHOOK_URL = os.environ["DISCORD_WEBHOOK_URL"]
 POSTED_FILE = "posted_links.json"
+FUSO_BR = ZoneInfo("America/Sao_Paulo")
 
 RSS_FEEDS = {
     "InfoMoney": "https://www.infomoney.com.br/feed/",
     "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
-    "Valor Econômico": "https://valor.globo.com/rss/",
+    "Valor Econômico": "https://pox.globo.com/rss/valor/",
     "BeInCrypto": "https://br.beincrypto.com/feed/"
 }
 
 # Cores por fonte
 CORES = {
-    "InfoMoney":      0x2ecc71,  # verde
-    "CoinDesk":       0xf39c12,  # laranja
+    "InfoMoney": 0x2ecc71,       # verde
+    "CoinDesk": 0xf39c12,        # laranja
     "Valor Econômico": 0xe74c3c, # vermelho
-    "BeInCrypto":     0x9b59b6,  # roxo
+    "BeInCrypto": 0x9b59b6,      # roxo
 }
-
 
 class _TagStripper(HTMLParser):
     def __init__(self):
@@ -36,7 +39,6 @@ class _TagStripper(HTMLParser):
 
     def get_text(self):
         return " ".join(self.parts).strip()
-
 
 def strip_html(raw: str) -> str:
     """Remove todas as tags HTML, decodifica entidades e limpa boilerplate."""
@@ -53,7 +55,6 @@ def strip_html(raw: str) -> str:
     # Remove boilerplate BeInCrypto PT: "X foi visto pela primeira vez em Y."
     text = re.sub(r"\s*\S.+? foi visto pela primeira vez em .+?\.", "", text, flags=re.DOTALL).strip()
     return text
-
 
 def extract_image(entry) -> str | None:
     """Tenta extrair URL de imagem de diferentes campos do RSS."""
@@ -87,6 +88,15 @@ def extract_image(entry) -> str | None:
 
     return None
 
+def enviar(payload) -> requests.Response:
+    """Envia ao webhook respeitando o limite de envios do Discord (429)."""
+    for _ in range(3):
+        r = requests.post(WEBHOOK_URL, json=payload, timeout=20)
+        if r.status_code != 429:
+            return r
+        espera = float(r.json().get("retry_after", 2))
+        time.sleep(min(espera, 30))
+    return r
 
 # Carrega links já postados (persiste entre execuções via git)
 if os.path.exists(POSTED_FILE):
@@ -96,9 +106,17 @@ else:
     postados = set()
 
 novos_count = 0
+erros_envio = 0
+feeds_vazios = []
 
 for nome, url in RSS_FEEDS.items():
     feed = feedparser.parse(url)
+    if not feed.entries:
+        status = getattr(feed, "status", "?")
+        print(f"⚠️ [{nome}] feed vazio ou inacessível (HTTP {status}): {url}")
+        feeds_vazios.append(nome)
+        continue
+
     for entry in feed.entries[:3]:
         link = entry.get("link", "")
         if not link or link in postados:
@@ -118,21 +136,26 @@ for nome, url in RSS_FEEDS.items():
             "description": descricao or None,
             "color": CORES.get(nome, 0x3498db),
             "author": {"name": nome},
-            "footer": {"text": f"🕒 {datetime.now().strftime('%d/%m/%Y %H:%M')} BRT"},
+            "footer": {"text": f"🕒 {datetime.now(FUSO_BR).strftime('%d/%m/%Y %H:%M')} BRT"},
         }
 
         if image_url:
             embed["image"] = {"url": image_url}
 
         payload = {"embeds": [embed]}
-        r = requests.post(WEBHOOK_URL, json=payload)
+        try:
+            r = enviar(payload)
+            status_code = r.status_code
+        except requests.RequestException as e:
+            status_code = f"exceção {e}"
 
-        if r.status_code in (200, 204):
+        if status_code in (200, 204):
             print(f"✅ [{nome}] {titulo[:60]}")
             postados.add(link)
             novos_count += 1
         else:
-            print(f"❌ [{nome}] erro {r.status_code}: {titulo[:60]}")
+            print(f"❌ [{nome}] erro {status_code}: {titulo[:60]}")
+            erros_envio += 1
 
 if novos_count == 0:
     print("Nenhuma notícia nova encontrada.")
@@ -142,3 +165,11 @@ else:
 # Salva links atualizados para o próximo commit
 with open(POSTED_FILE, "w") as f:
     json.dump(list(postados), f, indent=2)
+
+if feeds_vazios:
+    print(f"⚠️ Feeds sem notícias nesta execução: {', '.join(feeds_vazios)}")
+
+# Falha a execução (fica vermelha e o GitHub avisa por e-mail) se o Discord recusou algum envio
+if erros_envio:
+    print(f"❌ {erros_envio} envio(s) recusado(s) pelo Discord — verifique o webhook.")
+    sys.exit(1)
