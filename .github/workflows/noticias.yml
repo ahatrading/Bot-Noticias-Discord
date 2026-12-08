@@ -2,25 +2,31 @@ name: Bot Notícias Discord
 
 on:
   schedule:
-    # Horários em UTC (BRT = UTC-3)
-    - cron: '7 12 * * *'  # 09:07 BRT
-    - cron: '7 17 * * *'  # 14:07 BRT
-    - cron: '7 21 * * *'  # 18:07 BRT
-    - cron: '7 0 * * *'   # 21:07 BRT
-  workflow_dispatch: # permite rodar manualmente também
+    # Horários em UTC (BRT = UTC-3).
+    # O GitHub atrasa e às vezes descarta agendamentos sob carga, então rodamos
+    # a cada 2 horas (minuto 37, longe da hora cheia). Execuções extras não
+    # duplicam posts: links já enviados ficam em posted_links.json.
+    - cron: '37 */2 * * *'
+  workflow_dispatch: # permite rodar manualmente (ou via agendador externo pela API)
 
 permissions:
   contents: write # necessário para salvar posted_links.json
 
+# Evita duas execuções simultâneas brigando pelo posted_links.json
+concurrency:
+  group: bot-noticias
+  cancel-in-progress: false
+
 jobs:
   postar-noticias:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repositório
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Configurar Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
@@ -33,9 +39,12 @@ jobs:
         run: python poster.py
 
       - name: Salvar links postados
+        if: always() # salva o que foi postado mesmo se algum envio falhar
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add posted_links.json
-          git diff --staged --quiet || git commit -m "chore: atualiza links postados [skip ci]"
+          git diff --staged --quiet && exit 0
+          git commit -m "chore: atualiza links postados [skip ci]"
+          git pull --rebase origin main
           git push
