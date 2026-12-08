@@ -1,13 +1,10 @@
 name: Bot Notícias Discord
 
 on:
-  schedule:
-    # Horários em UTC (BRT = UTC-3).
-    # O GitHub atrasa e às vezes descarta agendamentos sob carga, então rodamos
-    # a cada 2 horas (minuto 37, longe da hora cheia). Execuções extras não
-    # duplicam posts: links já enviados ficam em posted_links.json.
-    - cron: '37 */2 * * *'
-  workflow_dispatch: # permite rodar manualmente (ou via agendador externo pela API)
+  # Disparado pelo cron-job.org (09h, 14h, 18h e 21h, horario de Sao Paulo)
+  # via API do GitHub. O agendamento interno do GitHub foi removido porque
+  # atrasava ate 10h e pulava execucoes.
+  workflow_dispatch: # tambem permite rodar manualmente pelo botao "Run workflow"
 
 permissions:
   contents: write # necessário para salvar posted_links.json
